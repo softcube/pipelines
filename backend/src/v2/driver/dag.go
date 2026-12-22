@@ -208,9 +208,20 @@ func DAG(ctx context.Context, opts Options, mlmd *metadata.Client) (execution *E
 	glog.V(4).Infof("dag: %v", dag)
 
 	// TODO(Bobgy): change execution state to pending, because this is driver, execution hasn't started.
+	// The deterministic name lets a DAG driver that Argo runs again find the
+	// execution of its earlier attempt. A second execution with the same task
+	// name would fail every later task that resolves inputs from this DAG.
+	ecfg.Name = fmt.Sprintf("dag/%d/%s/%d", ecfg.ParentDagID, ecfg.TaskName, opts.IterationIndex)
 	createdExecution, err = mlmd.CreateExecution(ctx, pipeline, ecfg)
 	if err != nil {
-		return execution, err
+		if !isAlreadyExistsErr(err) {
+			return execution, err
+		}
+		glog.Infof("Execution %q already exists, looking up existing execution", ecfg.Name)
+		createdExecution, err = mlmd.GetExecutionByTypeAndName(ctx, string(metadata.DagExecutionTypeName), ecfg.Name)
+		if err != nil {
+			return execution, fmt.Errorf("failed to lookup existing execution: %w", err)
+		}
 	}
 	glog.Infof("Created execution: %s", createdExecution)
 	execution.ID = createdExecution.GetID()

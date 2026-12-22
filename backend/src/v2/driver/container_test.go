@@ -374,6 +374,76 @@ func TestContainer_CreateExecutionSuccess(t *testing.T) {
 	}
 }
 
+func TestContainer_RepeatedCachedDriverPublishesOnce(t *testing.T) {
+	proxy.InitializeConfigWithEmptyForTests()
+
+	for _, test := range []struct {
+		name        string
+		state       pb.Execution_State
+		wantPublish bool
+	}{
+		{"earlier attempt stopped before publishing", pb.Execution_RUNNING, true},
+		{"earlier attempt published the cached outputs", pb.Execution_CACHED, false},
+		{"launcher completed the task", pb.Execution_COMPLETE, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			published := false
+			mockSvc := &MockMetadataClient{
+				GetContextByTypeAndNameFunc: func(ctx context.Context, in *pb.GetContextByTypeAndNameRequest, opts ...grpc.CallOption) (*pb.GetContextByTypeAndNameResponse, error) {
+					return &pb.GetContextByTypeAndNameResponse{Context: &pb.Context{Id: new(int64(1))}}, nil
+				},
+				GetExecutionsByIDFunc: func(ctx context.Context, in *pb.GetExecutionsByIDRequest, opts ...grpc.CallOption) (*pb.GetExecutionsByIDResponse, error) {
+					return &pb.GetExecutionsByIDResponse{Executions: []*pb.Execution{{Id: &in.ExecutionIds[0]}}}, nil
+				},
+				PutExecutionFunc: func(ctx context.Context, in *pb.PutExecutionRequest, opts ...grpc.CallOption) (*pb.PutExecutionResponse, error) {
+					if in.GetExecution().Id == nil {
+						return nil, status.Error(codes.AlreadyExists, "execution already exists")
+					}
+					require.Equal(t, int64(1234), in.GetExecution().GetId())
+					require.Equal(t, pb.Execution_CACHED, in.GetExecution().GetLastKnownState())
+					published = true
+					return &pb.PutExecutionResponse{ExecutionId: in.GetExecution().Id}, nil
+				},
+				GetExecutionByTypeAndNameFunc: func(ctx context.Context, in *pb.GetExecutionByTypeAndNameRequest, opts ...grpc.CallOption) (*pb.GetExecutionByTypeAndNameResponse, error) {
+					return &pb.GetExecutionByTypeAndNameResponse{Execution: &pb.Execution{
+						Id:               new(int64(1234)),
+						LastKnownState:   test.state.Enum(),
+						CustomProperties: map[string]*pb.Value{},
+					}}, nil
+				},
+			}
+
+			execution, err := Container(context.Background(), Options{
+				IterationIndex: -1,
+				PipelineName:   "pipeline-1",
+				RunID:          "run-1",
+				TaskName:       "task-1",
+				DAGExecutionID: 55,
+				Component: &pipelinespec.ComponentSpec{
+					Implementation: &pipelinespec.ComponentSpec_ExecutorLabel{ExecutorLabel: "executor"},
+				},
+				Task: &pipelinespec.PipelineTaskSpec{
+					TaskInfo:       &pipelinespec.PipelineTaskInfo{Name: "task-1"},
+					CachingOptions: &pipelinespec.PipelineTaskSpec_CachingOptions{EnableCache: true},
+				},
+				Container: &pipelinespec.PipelineDeploymentConfig_PipelineContainerSpec{
+					Image:   "python:3.11",
+					Command: []string{"python", "main.py"},
+				},
+				PluginDispatcher: plugins.NoOpDispatcher{},
+			}, metadata.NewTestClient(mockSvc), &mockCacheClient{
+				getExecutionCacheFunc: func(fingerPrint, pipelineName, namespace string) (string, error) { return "77", nil },
+			})
+
+			require.NoError(t, err)
+			assert.Equal(t, int64(1234), execution.ID)
+			require.NotNil(t, execution.Cached)
+			assert.True(t, *execution.Cached)
+			assert.Equal(t, test.wantPublish, published)
+		})
+	}
+}
+
 func TestContainer_CreateExecutionAlreadyExistsLookupReturnsNil(t *testing.T) {
 	proxy.InitializeConfigWithEmptyForTests()
 	mockSvc := &MockMetadataClient{

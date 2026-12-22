@@ -30,6 +30,7 @@ import (
 	api "github.com/kubeflow/pipelines/backend/api/v1beta1/go_client"
 	"github.com/kubeflow/pipelines/backend/src/v2/cacheutils"
 	"github.com/kubeflow/pipelines/backend/src/v2/metadata"
+	pb "github.com/kubeflow/pipelines/third_party/ml-metadata/go/ml_metadata"
 )
 
 func collectOutputArtifactMetadataFromCache(ctx context.Context, executorInput *pipelinespec.ExecutorInput, cachedMLMDExecutionID int64, mlmd *metadata.Client) ([]*metadata.OutputArtifact, error) {
@@ -77,6 +78,15 @@ func reuseCachedOutputs(ctx context.Context, executorInput *pipelinespec.Executo
 		return nil, nil, fmt.Errorf("failed collect output artifact metadata from cache: %w", err)
 	}
 	return executorOutput, outputArtifacts, nil
+}
+
+// outputsAlreadyPublished reports whether an earlier attempt of this driver, or
+// the launcher it started, finished the execution. MLMD commits the outputs and
+// the final state in one transaction and rejects a second copy of an output
+// event, so a reused execution in a final state must not be published again.
+func outputsAlreadyPublished(execution *metadata.Execution) bool {
+	state := execution.GetExecution().GetLastKnownState()
+	return state == pb.Execution_CACHED || state == pb.Execution_COMPLETE
 }
 
 // getFingerPrint generates a fingerprint for caching. The PVC names are included in the fingerprint since it's assumed

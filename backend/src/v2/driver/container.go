@@ -253,7 +253,9 @@ func Container(ctx context.Context, opts Options, mlmd *metadata.Client, cacheCl
 			// TODO(Bobgy): upload output artifacts.
 			// TODO(Bobgy): when adding artifacts, we will need execution.pipeline to be non-nil, because we need
 			// to publish output artifacts to the context too.
-			if err := mlmd.PublishExecution(ctx, createdExecution, executorOutput.GetParameterValues(), outputArtifacts, pb.Execution_CACHED); err != nil {
+			if outputsAlreadyPublished(createdExecution) {
+				glog.Infof("Outputs of execution %d are already published by an earlier attempt", createdExecution.GetID())
+			} else if err := mlmd.PublishExecution(ctx, createdExecution, executorOutput.GetParameterValues(), outputArtifacts, pb.Execution_CACHED); err != nil {
 				return execution, fmt.Errorf("failed to publish cached execution: %w", err)
 			}
 			glog.Infof("Use cache for task %s", opts.Task.GetTaskInfo().GetName())
